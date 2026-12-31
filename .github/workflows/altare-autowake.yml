@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = health-check + wake if down; setup = create Altare schedules (run once)'
+        description: 'check = health-check + wake if down; probe = test altr CLI access'
         type: choice
-        options: [check, setup]
+        options: [check, probe]
         default: check
 
 concurrency:
@@ -27,9 +27,16 @@ jobs:
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Altare schedules (one-time)
-        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'setup'
-        run: bash scripts/setup-schedules.sh
+      - name: Install altr CLI
+        run: |
+          curl -fsSL https://altare.gg/install.sh | ALTR_INSTALL_DIR="$HOME/.local/bin" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Probe altr access
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'probe'
+        run: |
+          altr --version || altr version || true
+          altr servers --json
+          altr server info "$ALTARE_APP_NAME" || true
       - name: Health-check and auto-wake
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'check'
         run: bash scripts/autowake.sh
