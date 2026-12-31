@@ -47,11 +47,11 @@ log "Unhealthy after 3 checks, waking sandbox..."
 command -v altr >/dev/null 2>&1 || { log "ERROR: altr CLI not installed"; exit 1; }
 
 log "altr server start $ALTARE_APP_NAME"
-altr server start "$ALTARE_APP_NAME" || log "WARN: altr start returned non-zero (may already be running/queued)"
+timeout 90 altr server start "$ALTARE_APP_NAME" || log "WARN: altr start returned non-zero (may already be running/queued)"
 sleep "$WAIT_START"
 
 log "altr server cmd (restore)"
-altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" \
+timeout 60 altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" \
   || log "WARN: altr cmd failed (scope?); native schedule restore will cover within its interval"
 
 for i in $(seq 1 "$VERIFY_TRIES"); do
@@ -63,7 +63,7 @@ for i in $(seq 1 "$VERIFY_TRIES"); do
   fi
   # Keep nudging restore while waiting (idempotent).
   if [ $((i % 4)) -eq 0 ]; then
-    altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" || true
+    timeout 60 altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" || true
   fi
   log "verify $i/$VERIFY_TRIES not yet healthy"
 done
