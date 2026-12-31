@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Altare sandbox external auto-wake: health-check net3 + Pansou,
-# if down -> Altare API power start -> run restore schedule -> verify.
-# Required env: ALTARE_TOKEN, ALTARE_APP_NAME (or ALTARE_APP_ID)
-# Optional env: TG_BOT_TOKEN, TG_CHAT_ID, HEALTH_URL, BOND_URL, API_BASE
+# Altare sandbox external auto-wake via official altr CLI
+# (console.altare.gg API is Cloudflare-challenged from GitHub runners;
+#  altr is the official CI path).
+# Required env: ALTARE_TOKEN, ALTARE_APP_NAME
+# Optional env: TG_BOT_TOKEN, TG_CHAT_ID, HEALTH_URL, BOND_URL
 set -u
 
-API_BASE="${API_BASE:-https://console.altare.gg/api}"
 HEALTH_URL="${HEALTH_URL:-https://net3.982694.xyz/vless-argo}"
 BOND_URL="${BOND_URL:-https://982694.bond/}"
-RESTORE_SCHEDULE_NAME="${RESTORE_SCHEDULE_NAME:-restore-now}"
+RESTORE_CMD="${RESTORE_CMD:-sh -c 'pgrep -f crond >/dev/null 2>&1 || crond -b -l 8; /usr/local/bin/altare-watchdog.sh'}"
 WAIT_START="${WAIT_START:-45}"
-VERIFY_TRIES="${VERIFY_TRIES:-12}"
+VERIFY_TRIES="${VERIFY_TRIES:-18}"
 VERIFY_SLEEP="${VERIFY_SLEEP:-15}"
 
 log() { echo "[$(date -u '+%F %T UTC')] $*"; }
@@ -33,7 +33,6 @@ healthy() {
   [ "$n" = "400" ] && [ "$b" = "200" ]
 }
 
-# 1) Health check with retries: one transient timeout must not trigger a wake.
 for i in 1 2 3; do
   if healthy; then
     log "OK, nothing to do."
@@ -43,55 +42,18 @@ for i in 1 2 3; do
 done
 log "Unhealthy after 3 checks, waking sandbox..."
 
-# 2) Altare API: find team + app.
 [ -n "${ALTARE_TOKEN:-}" ] || { log "ERROR: ALTARE_TOKEN not set"; exit 1; }
-AUTH="Authorization: Bearer ${ALTARE_TOKEN}"
+[ -n "${ALTARE_APP_NAME:-}" ] || { log "ERROR: ALTARE_APP_NAME not set"; exit 1; }
+command -v altr >/dev/null 2>&1 || { log "ERROR: altr CLI not installed"; exit 1; }
 
-api_get() { # path -> body on stdout; debug to stderr on failure
-  local out code
-  out="$(curl -sS -m 30 -w '\n%{http_code}' -H "$AUTH" "$API_BASE$1" 2>/dev/null || echo 'CURL_FAIL
-000')"
-  code="$(echo "$out" | tail -1)"
-  out="$(echo "$out" | sed '$d')"
-  if [ "$code" != "200" ]; then
-    echo "API GET $1 -> HTTP $code body: $(echo "$out" | head -c 300)" >&2
-  fi
-  echo "$out"
-}
-
-TEAM="$(api_get /api-tokens/self | jq -r '.team.id // empty')"
-[ -n "$TEAM" ] || { log "ERROR: cannot get team id (token invalid?)"; notify "Altare autowake: token invalid, cannot wake."; exit 1; }
-
-APP="${ALTARE_APP_ID:-}"
-if [ -z "$APP" ]; then
-  [ -n "${ALTARE_APP_NAME:-}" ] || { log "ERROR: set ALTARE_APP_NAME or ALTARE_APP_ID"; exit 1; }
-  APP="$(api_get "/tenants/$TEAM/servers" \
-    | jq -r --arg n "$ALTARE_APP_NAME" '.items[] | select(.name==$n) | .id' | head -1)"
-fi
-[ -n "$APP" ] || { log "ERROR: app '${ALTARE_APP_NAME:-}' not found"; notify "Altare autowake: app not found."; exit 1; }
-log "team/app resolved."
-
-# 3) Power start (202 = queued on a full node, still fine).
-CODE="$(curl -sS -m 20 -o /tmp/power.json -w '%{http_code}' -X POST \
-  -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"signal":"start"}' \
-  "$API_BASE/tenants/$TEAM/servers/$APP/power" || echo 000)"
-log "power start -> HTTP $CODE $(cat /tmp/power.json 2>/dev/null | head -c 200)"
+log "altr server start $ALTARE_APP_NAME"
+altr server start "$ALTARE_APP_NAME" || log "WARN: altr start returned non-zero (may already be running/queued)"
 sleep "$WAIT_START"
 
-# 4) Run the restore schedule (console command: crond + watchdog).
-SID="$(api_get "/tenants/$TEAM/servers/$APP/schedules" \
-  | jq -r --arg n "$RESTORE_SCHEDULE_NAME" '.items[] | select(.name==$n) | .id' | head -1)"
-if [ -n "$SID" ]; then
-  CODE="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -X POST \
-    -H "$AUTH" -H 'Content-Type: application/json' -d '{}' \
-    "$API_BASE/tenants/$TEAM/servers/$APP/schedules/$SID/run" || echo 000)"
-  log "restore schedule run -> HTTP $CODE"
-else
-  log "WARN: schedule '$RESTORE_SCHEDULE_NAME' not found; run setup mode first."
-fi
+log "altr server cmd (restore)"
+altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" \
+  || log "WARN: altr cmd failed (scope?); native schedule restore will cover within its interval"
 
-# 5) Verify recovery.
 for i in $(seq 1 "$VERIFY_TRIES"); do
   sleep "$VERIFY_SLEEP"
   if healthy; then
@@ -99,9 +61,13 @@ for i in $(seq 1 "$VERIFY_TRIES"); do
     notify "Altare sandbox was down and has been auto-woken. net3 + 982694.bond OK."
     exit 0
   fi
+  # Keep nudging restore while waiting (idempotent).
+  if [ $((i % 4)) -eq 0 ]; then
+    altr server cmd "$ALTARE_APP_NAME" "$RESTORE_CMD" || true
+  fi
   log "verify $i/$VERIFY_TRIES not yet healthy"
 done
 
 log "ERROR: still unhealthy after wake attempt."
-notify "Altare autowake FAILED: sandbox still down after power start + restore. Check panel."
+notify "Altare autowake FAILED: sandbox still down after altr start + restore. Check panel."
 exit 1
