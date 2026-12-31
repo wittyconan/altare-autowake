@@ -1,0 +1,35 @@
+name: altare-autowake
+
+on:
+  schedule:
+    # Test phase: every 5 minutes (GitHub minimum). After verified, change to */15.
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = health-check + wake if down; setup = create Altare schedules (run once)'
+        type: choice
+        options: [check, setup]
+        default: check
+
+concurrency:
+  group: altare-autowake
+  cancel-in-progress: false
+
+jobs:
+  autowake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ALTARE_TOKEN: ${{ secrets.ALTARE_TOKEN }}
+      ALTARE_APP_NAME: ${{ vars.ALTARE_APP_NAME }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Altare schedules (one-time)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'setup'
+        run: bash scripts/setup-schedules.sh
+      - name: Health-check and auto-wake
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'check'
+        run: bash scripts/autowake.sh
