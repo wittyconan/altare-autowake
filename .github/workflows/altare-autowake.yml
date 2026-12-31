@@ -1,16 +1,28 @@
 name: altare-autowake
 
+# GitHub-standalone keepalive for Altare-SG. No external agent needed.
+# - every 15 min: health-check; wake via vendored altr only if down.
+#   Adaptive: script watches closely during historically risky hours
+#   (state/history.csv, committed back by this workflow on events).
+# - daily: update time.txt so the repo stays active and GitHub does not
+#   disable the schedule after 60 days without repository activity.
+# Restore of in-machine services is done by Altare native Schedule
+# autowake-native (every 5 min: power start + restore command).
+
 on:
   schedule:
-    # Verified 2026-12-31 drill; every 15 minutes.
     - cron: '*/15 * * * *'
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = health-check + wake if down; probe = test altr CLI access'
+        description: 'check = health-check + wake if down; probe = test altr; timetxt = update time.txt now'
         type: choice
-        options: [check, probe]
+        options: [check, probe, timetxt]
         default: check
+
+permissions:
+  contents: write
 
 concurrency:
   group: altare-autowake
@@ -18,8 +30,9 @@ concurrency:
 
 jobs:
   autowake:
+    if: github.event_name != 'schedule' || github.event.schedule == '*/15 * * * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       ALTARE_TOKEN: ${{ secrets.ALTARE_TOKEN }}
       ALTARE_APP_NAME: ${{ vars.ALTARE_APP_NAME }}
@@ -27,18 +40,56 @@ jobs:
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install altr CLI (vendored; altare.gg is CF-blocked from runners)
-        run: |
-          echo "0e49491a01d6d9295ddb545b0396b02ae513f99174a65d536a64558b681818b4  bin/altr" | sha256sum -c -
-          chmod +x bin/altr
-          echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+        with:
+          sparse-checkout: |
+            scripts
+            state
+          sparse-checkout-cone-mode: true
       - name: Probe altr access
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'probe'
         run: |
-          altr --version || altr version || true
-          altr servers --json
-          # altr server cmd is Unauthorized even with servers:console scope;
-          # restore command runs via native Schedule autowake-native (every 5 min).
+          mkdir -p bin
+          curl -fsSL -o bin/altr "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/bin/altr"
+          echo "0e49491a01d6d9295ddb545b0396b02ae513f99174a65d536a64558b681818b4  bin/altr" | sha256sum -c -
+          chmod +x bin/altr
+          bin/altr --version || true
+          timeout 60 bin/altr servers --json
       - name: Health-check and auto-wake
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'check'
         run: bash scripts/autowake.sh
+      - name: Commit outage history if changed
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'check')
+        run: |
+          if [ -n "$(git status --porcelain state/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state/
+            git commit -m "Record autowake event $(date -u '+%F %T UTC')"
+            git push
+          else
+            echo "no history change"
+          fi
+
+  timetxt:
+    if: (github.event_name == 'schedule' && github.event.schedule == '17 3 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'timetxt')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            time.txt
+          sparse-checkout-cone-mode: false
+      - name: Update time.txt (keep schedule alive)
+        run: |
+          {
+            echo "altare-autowake keepalive"
+            echo "UTC: $(date -u '+%F %T')"
+            echo "CST: $(TZ='CST-8' date '+%F %T')"
+            echo "epoch: $(date +%s)"
+          } > time.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add time.txt
+          git commit -m "Update time.txt $(date -u '+%F')"
+          git push
