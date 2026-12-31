@@ -50,3 +50,11 @@ setup 可重复跑，不会建重复 Schedule。
 - altr server cmd 即使带 servers:console 仍 Unauthorized，恢复命令不靠它。
 - Altare 原生 Schedule autowake-native 每 5 分钟：power start + 延时 60 秒执行恢复命令（起 crond + altare-watchdog.sh）。面板直接建 */5 报错，须先建每小时再改 */5；改 */15 保存多次失败，保持 */5。
 - 停机演练两阶段均成功：(1) 面板停机后手动 GitHub check 检出 530、altr 开机、约 1.5 分钟恢复；(2) 禁用 workflow 后停机，原生 Schedule 约 5 分钟内自拉起。
+
+## GitHub 独当一面版（2026-12-31）
+
+- workflow 每 15 分钟巡检（sparse checkout，只取 scripts+state；altr 二进制仅在真停机时才下载校验），健康时只发 2 个 curl 就退出，最低消耗。
+- 自适应：停机/恢复事件写入 state/history.csv 并由 workflow 自动 commit 回仓库；若近 30 天当前 UTC 小时 ±1h 内有 ≥2 次真实停机，该轮改为密切监视约 12 分钟（每 60 秒查、确认挂了立即开机），其余时间保持低频。
+- 每日 03:17 UTC 更新 time.txt 并 commit，防止仓库 60 天无活动被 GitHub 禁用定时 workflow。
+- 机内状态监控 /usr/local/bin/altare-state-monitor.sh：15 秒心跳，恢复后在 /var/log/altare-state/events.log 记录最后心跳、恢复时间、间隔与类型（整机重建/暂停冻结）；cron 每分钟保活（pgrep 模式须用 [.] 防自匹配）。
+- 助手公钥已加入 Altare-SG /root/.ssh/authorized_keys，可 SSH 代办（172.241.7.103:25422，经 egress 代理 CONNECT）。
