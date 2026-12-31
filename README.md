@@ -41,3 +41,12 @@ setup 可重复跑，不会建重复 Schedule。
 - 节点满时 Altare 开机可能排队（API 回 202），脚本会继续等验证，超时发 TG 告警。
 - token 泄露的影响面：只能看/开关机/改 Schedule 这一台 sandbox，改不了 SSH 密码、动不了计费。怀疑泄露就在面板 Revoke 重建，更新 GitHub Secret 即可。
 - 停用：删掉两个 Schedule + 禁用 workflow 即可，互不影响。
+
+
+## 2026-12-31 实测结论（已部署）
+
+- GitHub runner 直连 console.altare.gg/api 与 altare.gg/install.sh 均被 Cloudflare 403 挑战拦截；改用仓库内 vendored 官方 altr 0.8.1 二进制（bin/altr，sha256 校验），altr 在 runner 上可用。
+- 仓库 wittyconan/altare-autowake：workflow 每 15 分钟巡检 net3(400)+bond(200)，连挂 3 次用 altr server start 开机；Secret ALTARE_TOKEN（autowake2，view/power/schedules/console，只限 Altare-SG，永不过期），Variable ALTARE_APP_NAME=Altare-SG。TG Secrets 未填，无 TG 通知。
+- altr server cmd 即使带 servers:console 仍 Unauthorized，恢复命令不靠它。
+- Altare 原生 Schedule autowake-native 每 5 分钟：power start + 延时 60 秒执行恢复命令（起 crond + altare-watchdog.sh）。面板直接建 */5 报错，须先建每小时再改 */5；改 */15 保存多次失败，保持 */5。
+- 停机演练两阶段均成功：(1) 面板停机后手动 GitHub check 检出 530、altr 开机、约 1.5 分钟恢复；(2) 禁用 workflow 后停机，原生 Schedule 约 5 分钟内自拉起。
