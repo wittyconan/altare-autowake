@@ -47,13 +47,25 @@ log "Unhealthy after 3 checks, waking sandbox..."
 [ -n "${ALTARE_TOKEN:-}" ] || { log "ERROR: ALTARE_TOKEN not set"; exit 1; }
 AUTH="Authorization: Bearer ${ALTARE_TOKEN}"
 
-TEAM="$(curl -sS -m 20 -H "$AUTH" "$API_BASE/api-tokens/self" | jq -r '.team.id // empty')"
+api_get() { # path -> body on stdout; debug to stderr on failure
+  local out code
+  out="$(curl -sS -m 30 -w '\n%{http_code}' -H "$AUTH" "$API_BASE$1" 2>/dev/null || echo 'CURL_FAIL
+000')"
+  code="$(echo "$out" | tail -1)"
+  out="$(echo "$out" | sed '$d')"
+  if [ "$code" != "200" ]; then
+    echo "API GET $1 -> HTTP $code body: $(echo "$out" | head -c 300)" >&2
+  fi
+  echo "$out"
+}
+
+TEAM="$(api_get /api-tokens/self | jq -r '.team.id // empty')"
 [ -n "$TEAM" ] || { log "ERROR: cannot get team id (token invalid?)"; notify "Altare autowake: token invalid, cannot wake."; exit 1; }
 
 APP="${ALTARE_APP_ID:-}"
 if [ -z "$APP" ]; then
   [ -n "${ALTARE_APP_NAME:-}" ] || { log "ERROR: set ALTARE_APP_NAME or ALTARE_APP_ID"; exit 1; }
-  APP="$(curl -sS -m 20 -H "$AUTH" "$API_BASE/tenants/$TEAM/servers" \
+  APP="$(api_get "/tenants/$TEAM/servers" \
     | jq -r --arg n "$ALTARE_APP_NAME" '.items[] | select(.name==$n) | .id' | head -1)"
 fi
 [ -n "$APP" ] || { log "ERROR: app '${ALTARE_APP_NAME:-}' not found"; notify "Altare autowake: app not found."; exit 1; }
@@ -68,7 +80,7 @@ log "power start -> HTTP $CODE $(cat /tmp/power.json 2>/dev/null | head -c 200)"
 sleep "$WAIT_START"
 
 # 4) Run the restore schedule (console command: crond + watchdog).
-SID="$(curl -sS -m 20 -H "$AUTH" "$API_BASE/tenants/$TEAM/servers/$APP/schedules" \
+SID="$(api_get "/tenants/$TEAM/servers/$APP/schedules" \
   | jq -r --arg n "$RESTORE_SCHEDULE_NAME" '.items[] | select(.name==$n) | .id' | head -1)"
 if [ -n "$SID" ]; then
   CODE="$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -X POST \

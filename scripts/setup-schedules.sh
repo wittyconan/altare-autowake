@@ -12,21 +12,33 @@ RESTORE_CMD="${RESTORE_CMD:-sh -c 'pgrep -f crond >/dev/null 2>&1 || crond -b -l
 [ -n "${ALTARE_TOKEN:-}" ] || { echo "ERROR: ALTARE_TOKEN not set"; exit 1; }
 AUTH="Authorization: Bearer ${ALTARE_TOKEN}"
 
-TEAM="$(curl -sS -m 20 -H "$AUTH" "$API_BASE/api-tokens/self" | jq -r '.team.id // empty')"
+api_get() { # path -> body on stdout; debug to stderr on failure
+  local out code
+  out="$(curl -sS -m 30 -w '\n%{http_code}' -H "$AUTH" "$API_BASE$1" 2>/dev/null || echo 'CURL_FAIL
+000')"
+  code="$(echo "$out" | tail -1)"
+  out="$(echo "$out" | sed '$d')"
+  if [ "$code" != "200" ]; then
+    echo "API GET $1 -> HTTP $code body: $(echo "$out" | head -c 300)" >&2
+  fi
+  echo "$out"
+}
+
+TEAM="$(api_get /api-tokens/self | jq -r '.team.id // empty')"
 [ -n "$TEAM" ] || { echo "ERROR: cannot get team id (token invalid?)"; exit 1; }
 
 APP="${ALTARE_APP_ID:-}"
 if [ -z "$APP" ]; then
   [ -n "${ALTARE_APP_NAME:-}" ] || { echo "ERROR: set ALTARE_APP_NAME or ALTARE_APP_ID"; exit 1; }
-  APP="$(curl -sS -m 20 -H "$AUTH" "$API_BASE/tenants/$TEAM/servers" \
+  APP="$(api_get "/tenants/$TEAM/servers" \
     | jq -r --arg n "$ALTARE_APP_NAME" '.items[] | select(.name==$n) | .id' | head -1)"
 fi
 [ -n "$APP" ] || { echo "ERROR: app '${ALTARE_APP_NAME:-}' not found. Apps visible to token:"; \
-  curl -sS -m 20 -H "$AUTH" "$API_BASE/tenants/$TEAM/servers" | jq -r '.items[].name'; exit 1; }
+  api_get "/tenants/$TEAM/servers" | jq -r '.items[].name'; exit 1; }
 echo "team/app resolved."
 
 BASE="$API_BASE/tenants/$TEAM/servers/$APP"
-EXISTING="$(curl -sS -m 20 -H "$AUTH" "$BASE/schedules")"
+EXISTING="$(api_get "/tenants/$TEAM/servers/$APP/schedules")"
 
 make_schedule() { # name minute hour dom month dow
   local name="$1" id
@@ -78,6 +90,6 @@ else
 fi
 
 echo "=== schedules now ==="
-curl -sS -m 20 -H "$AUTH" "$BASE/schedules" \
+api_get "/tenants/$TEAM/servers/$APP/schedules" \
   | jq -r '.items[] | "\(.id) \(.name) active=\(.isActive) next=\(.nextRunAt) tasks=\([.tasks[] | .action + ":" + .payload] | join(" | "))"'
 echo "SETUP DONE"
