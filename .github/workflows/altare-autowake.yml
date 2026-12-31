@@ -37,7 +37,8 @@ jobs:
         run: |
           altr --version || altr version || true
           altr servers --json
-          timeout 60 altr server cmd "$ALTARE_APP_NAME" "echo autowake-probe-ok"
+          # altr server cmd is Unauthorized even with servers:console scope;
+          # restore command runs via native Schedule autowake-native (every 5 min).
       - name: Health-check and auto-wake
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'check'
         run: bash scripts/autowake.sh
