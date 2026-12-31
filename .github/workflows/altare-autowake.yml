@@ -27,10 +27,11 @@ jobs:
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install altr CLI
+      - name: Install altr CLI (vendored; altare.gg is CF-blocked from runners)
         run: |
-          curl -fsSL https://altare.gg/install.sh | ALTR_INSTALL_DIR="$HOME/.local/bin" sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "0e49491a01d6d9295ddb545b0396b02ae513f99174a65d536a64558b681818b4  bin/altr" | sha256sum -c -
+          chmod +x bin/altr
+          echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
       - name: Probe altr access
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'probe'
         run: |
